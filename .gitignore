@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.DS_Store
+__pycache__/
+# The original PDF holds personal contact details of its compiler, so it stays on this computer.
+# The app has a copy without them, web/pdf/Shahnameh-Ferdowsi.pdf.
+/*.pdf
+/assets/*.pdf
+# Made by the tools in assets/tools.
+assets/tools/paintings/out/
+assets/tools/text/src/align.json
+assets/tools/films/out/
+assets/tools/voice/models/
+web/listen/.*.lock
+web/voice/.*.lock

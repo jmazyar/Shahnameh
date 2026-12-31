@@ -1,0 +1,151 @@
+name: Publish
+
+# Started by hand from the Actions tab. It runs the tests and, when all pass, puts the app online on GitHub Pages
+# (needs Settings → Pages → Source: GitHub Actions, once).
+on:
+  workflow_dispatch:
+    inputs:
+      screenshots:
+        description: Update the README screenshots
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One at a time.
+concurrency:
+  group: shahnameh-publish
+
+jobs:
+  # Tests of the poem, the search and the offline files, and browser tests of the app.
+  # Nothing is published unless they pass. They run in Playwright's own image, which already
+  # has Chromium and everything it needs: nothing to download or install on each run.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: mcr.microsoft.com/playwright:v1.66.1-noble # the same version as assets/package.json
+      options: --ipc=host
+    defaults:
+      run:
+        working-directory: assets
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the test tools
+        run: npm ci
+      - name: Tests
+        run: npm test
+
+  # The README screenshots, taken at the same time as the tests (the site does not wait for them).
+  take-screenshots:
+    if: inputs.screenshots
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container:
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
+      options: --ipc=host
+    defaults:
+      run:
+        working-directory: assets
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the test tools
+        run: npm ci
+      - name: Take the README screenshots
+        run: node tests/screenshots.mjs new-screenshots
+      - name: Keep the screenshots
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: assets/new-screenshots # (in the checkout: a container sees runner.temp elsewhere)
+          retention-days: 14
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Write the short name of the commit into sw.js
+        run: |
+          # A new name makes installed apps fetch the new files.
+          BUILD="${GITHUB_SHA:0:7}"
+          sed -i "s/^const VERSION = \"dev\";/const VERSION = \"$BUILD\";/" web/sw.js
+          grep -q "\"$BUILD\"" web/sw.js
+          # The sum of every file, so that installed apps load only what has changed (without what they never save).
+          (cd web && find . -type f ! -path './pdf/*' ! -path './lib/*' ! -path './img/share/*' ! -path './listen/*' -printf '%P\n' | sort | xargs -d '\n' sha1sum |
+            jq -R -n '[inputs | {(.[42:]): .[:40]}] | add' > ../files.json && mv ../files.json .)
+      # A page of its own for every story in both languages, and sitemap.xml.
+      - name: Write the pages for search engines
+        run: node assets/tools/pages.mjs web
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: web/
+      - name: Put it online
+        id: pages
+        uses: actions/deploy-pages@v5
+
+  # Deletes the entries of earlier deployments, so that only the present one is listed. A failure here does not affect the site.
+  clean-up:
+    needs: publish
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      deployments: write
+    steps:
+      - name: Delete the earlier deployments
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIST: repos/${{ github.repository }}/deployments
+        run: |
+          gh api --paginate "$LIST?environment=github-pages&per_page=100" --jq '.[] | "\(.id) \(.sha)"' | sort -rn > all.txt
+          read -r NEWEST SHA < all.txt
+          # The newest must be the one of this run; otherwise nothing is deleted.
+          if [ "$SHA" != "$GITHUB_SHA" ]; then echo "The newest deployment is not from this run."; exit 1; fi
+          echo "Kept: $NEWEST"
+          tail -n +2 all.txt | while read -r ID _; do
+            gh api -X POST "$LIST/$ID/statuses" -f state=inactive --silent # GitHub deletes only inactive ones
+            gh api -X DELETE "$LIST/$ID" --silent
+            echo "Deleted: $ID"
+          done
+
+  # Commits the new README screenshots. A failure here does not affect the site.
+  screenshots:
+    needs: [take-screenshots, publish]
+    if: inputs.screenshots && github.ref_type == 'branch'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: screenshots
+          path: assets/screenshots
+      - name: Commit the screenshots
+        env:
+          ACTOR: ${{ github.actor }}
+          ACTOR_ID: ${{ github.actor_id }}
+        run: |
+          # Committed in the name of whoever started the run.
+          git config user.name "$ACTOR"
+          git config user.email "$ACTOR_ID+$ACTOR@users.noreply.github.com"
+          git add assets/screenshots
+          if git diff --cached --quiet; then echo "Screenshots unchanged."; exit 0; fi
+          git commit -m "Update screenshots"
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"

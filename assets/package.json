@@ -1,0 +1,17 @@
+{
+  "name": "shahnameh-assets",
+  "private": true,
+  "license": "MIT",
+  "description": "Tools for developing the Shahnameh app. The app itself (in ../web) needs no build step.",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node serve.mjs",
+    "test": "node --test --test-timeout=120000 \"tests/*.test.mjs\"",
+    "screenshots": "node tests/screenshots.mjs screenshots",
+    "live": "node tests/live.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}
